@@ -90,7 +90,12 @@ async function createSessionWithFallback(
   filePath: string,
   executionProviders: string[],
 ): Promise<InferenceSession> {
-  const sessionOptions = { ...getBoundedOnnxSessionOptions('rnnt-decode'), executionProviders };
+  const usesGpu = executionProviders.some((p) => p === 'dml' || p === 'cuda');
+  const sessionOptions = {
+    ...getBoundedOnnxSessionOptions('rnnt-decode'),
+    ...(usesGpu ? { executionMode: 'sequential' as const, enableMemPattern: false, enableCpuMemArena: false } : {}),
+    executionProviders,
+  };
   try {
     return await InferenceSession.create(filePath, sessionOptions as any);
   } catch (e) {

@@ -61,6 +61,18 @@ interface OnnxRecoveryNotice {
     message: string;
 }
 
+type AccelerationMode = 'auto' | 'dml' | 'cuda' | 'cpu';
+
+interface AccelerationInfo {
+    platform: string;
+    mode: AccelerationMode;
+    gpuTransducers: boolean;
+    supportedBackends: string[];
+    dmlAvailable: boolean;
+    cudaAvailable: boolean;
+    effectiveProviders: string[];
+}
+
 const electronAPI = (window as any).electronAPI;
 
 /* Strong ease-out. The built-in CSS easings are too weak to read as intentional
@@ -146,13 +158,19 @@ function PremiumSelect({ label, value, options, onChange, placeholder }: any) {
                 >
                     {options.map((option: any) => {
                         const isSelected = value === option.id;
+                        const isDisabled = !!option.disabled;
                         return (
                             <button
                                 key={option.id}
+                                type="button"
                                 role="option"
                                 aria-selected={isSelected}
-                                onClick={() => { onChange(option.id); setIsOpen(false); }}
+                                aria-disabled={isDisabled}
+                                disabled={isDisabled}
+                                title={option.title}
+                                onClick={() => { if (!isDisabled) { onChange(option.id); setIsOpen(false); } }}
                                 className="aip-select-option"
+                                style={isDisabled ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
                             >
                                 <span className="truncate">{option.name}</span>
                                 {isSelected && <Check size={13} className="aip-model-check aip-check" strokeWidth={3} />}
@@ -241,6 +259,7 @@ export function LocalWhisperModelPanel({ onModelConfigChanged }: LocalWhisperMod
     const [upgradeErrors, setUpgradeErrors] = useState<Record<string, string>>({});
     const [recoveryNotice, setRecoveryNotice] = useState<RecoveryNotice | null>(null);
     const [onnxNotices, setOnnxNotices] = useState<Partial<Record<OnnxRecoveryNotice['family'], OnnxRecoveryNotice>>>({});
+    const [acceleration, setAcceleration] = useState<AccelerationInfo | null>(null);
     const [loading, setLoading] = useState(true);
 
     /* True only while the System Audio column is opening or closing its width.
@@ -265,10 +284,11 @@ export function LocalWhisperModelPanel({ onModelConfigChanged }: LocalWhisperMod
 
     const loadData = useCallback(async () => {
         try {
-            const [modelsRes, hwRes, cfgRes, stateRes, noticeRes, intentRes, embedRes, rerankRes] = await Promise.all([
+            const [modelsRes, hwRes, cfgRes, accelRes, stateRes, noticeRes, intentRes, embedRes, rerankRes] = await Promise.all([
                 electronAPI?.localWhisperGetModels?.(),
                 electronAPI?.localWhisperGetHardware?.(),
                 electronAPI?.localWhisperGetChannelConfig?.(),
+                electronAPI?.localWhisperGetAcceleration?.().catch(() => null),
                 // NEW (2026-06-23): read the service's live download state so
                 // a re-mounted panel sees an in-flight download that started
                 // before the overlay was closed. Without this the panel
@@ -288,6 +308,7 @@ export function LocalWhisperModelPanel({ onModelConfigChanged }: LocalWhisperMod
             if (modelsRes) setModels(modelsRes.models ?? []);
             if (hwRes) setHardware(hwRes);
             if (cfgRes) setConfig(cfgRes);
+            if (accelRes) setAcceleration(accelRes as AccelerationInfo);
             if (noticeRes?.recovered) setRecoveryNotice(noticeRes);
 
             // Merge the three family-keyed notices into a single keyed object
@@ -508,6 +529,20 @@ export function LocalWhisperModelPanel({ onModelConfigChanged }: LocalWhisperMod
     const setSystemModel = async (modelId: string) => {
         setConfig(prev => ({ ...prev, systemModelId: modelId }));
         await electronAPI?.localWhisperSetChannelConfig?.({ systemModelId: modelId });
+    };
+
+    const setAccelerationMode = async (mode: AccelerationMode) => {
+        setAcceleration(prev => prev ? { ...prev, mode } : prev);
+        await electronAPI?.localWhisperSetAcceleration?.({ mode });
+        const fresh = await electronAPI?.localWhisperGetAcceleration?.().catch(() => null);
+        if (fresh) setAcceleration(fresh as AccelerationInfo);
+    };
+
+    const toggleGpuTransducers = async (gpuTransducers: boolean) => {
+        setAcceleration(prev => prev ? { ...prev, gpuTransducers } : prev);
+        await electronAPI?.localWhisperSetAcceleration?.({ gpuTransducers });
+        const fresh = await electronAPI?.localWhisperGetAcceleration?.().catch(() => null);
+        if (fresh) setAcceleration(fresh as AccelerationInfo);
     };
 
     if (loading) {
@@ -755,6 +790,79 @@ export function LocalWhisperModelPanel({ onModelConfigChanged }: LocalWhisperMod
                     </AnimatePresence>
                 </div>
             </div>
+
+            {acceleration?.platform === 'win32' && (
+                <div className="aip-card aip-provider">
+                    <div className="aip-provider-head">
+                        <h4 className="aip-card-title">{t('Hardware Acceleration')}</h4>
+                        <div className="ml-auto flex items-center gap-2 shrink-0">
+                            <AipBadge
+                                tone={acceleration.effectiveProviders[0] === 'cpu' ? 'neutral' : 'ok'}
+                                label={
+                                    acceleration.effectiveProviders[0] === 'cuda'
+                                        ? t('CUDA GPU')
+                                        : acceleration.effectiveProviders[0] === 'dml'
+                                          ? t('DirectML GPU')
+                                          : t('CPU')
+                                }
+                            />
+                        </div>
+                    </div>
+                    <p className="text-xs leading-relaxed" style={{ color: 'var(--aip-secondary)' }}>
+                        {t('Choose how local speech models run on Windows (with automatic CPU fallback if GPU init fails).')}
+                    </p>
+                    <div className="flex flex-col gap-3">
+                        <PremiumSelect
+                            label={t('Execution Backend')}
+                            value={acceleration.mode}
+                            onChange={(val: string) => setAccelerationMode(val as AccelerationMode)}
+                            options={[
+                                { id: 'auto', name: t('Auto (GPU if available, CPU fallback)') },
+                                {
+                                    id: 'dml',
+                                    name: acceleration.dmlAvailable
+                                        ? t('DirectML GPU (NVIDIA / AMD / Intel)')
+                                        : t('DirectML GPU (unavailable)'),
+                                    disabled: !acceleration.dmlAvailable,
+                                },
+                                {
+                                    id: 'cuda',
+                                    name: acceleration.cudaAvailable
+                                        ? t('NVIDIA CUDA GPU')
+                                        : t('NVIDIA CUDA (not bundled in ORT)'),
+                                    disabled: !acceleration.cudaAvailable,
+                                    title: acceleration.cudaAvailable
+                                        ? t('Run via CUDA execution provider')
+                                        : t('onnxruntime-node on Windows bundles DirectML instead of CUDA binaries; DirectML accelerates NVIDIA GPUs via DX12.'),
+                                },
+                                { id: 'cpu', name: t('CPU only') },
+                            ]}
+                            placeholder={t('Select backend')}
+                        />
+                        <div className="flex items-center justify-between gap-3 pt-1">
+                            <div className="min-w-0">
+                                <div className="text-xs font-medium" style={{ color: 'var(--aip-primary)' }}>
+                                    {t('Use GPU for Parakeet & Nemotron')}
+                                </div>
+                                <p className="text-[11px] mt-0.5" style={{ color: 'var(--aip-tertiary)' }}>
+                                    {t('Off by default because transducer decode loops can be slower on GPU; enable to benchmark on your card.')}
+                                </p>
+                            </div>
+                            <AipSwitch
+                                checked={acceleration.gpuTransducers}
+                                hardDisabled={acceleration.mode === 'cpu'}
+                                onChange={(next) => toggleGpuTransducers(next)}
+                                label={t('Use GPU for Parakeet & Nemotron')}
+                            />
+                        </div>
+                        {!acceleration.cudaAvailable && (
+                            <p className="text-[11px]" style={{ color: 'var(--aip-tertiary)' }}>
+                                {t('Note: Windows builds use DirectML (DX12) for NVIDIA GPUs because onnxruntime-node does not bundle CUDA Toolkit DLLs.')}
+                            </p>
+                        )}
+                    </div>
+                </div>
+            )}
 
             <div className="aip-card aip-provider">
                 <div>

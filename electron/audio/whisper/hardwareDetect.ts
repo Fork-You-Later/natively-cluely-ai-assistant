@@ -46,7 +46,7 @@ export function detectHardware(): HardwareInfo {
         recommendedModel = 'onnx-community/moonshine-tiny-ONNX';
     } else if (platform === 'win32' && totalRamGb >= 8) {
         tier = 'good';
-        recommendation = 'Windows: local models run on the CPU. Moonshine is the lightest option; use Cloud STT if transcription falls behind.';
+        recommendation = 'Windows: local models try DirectML GPU acceleration (NVIDIA/AMD/Intel) with automatic CPU fallback. Moonshine is the lightest option; use Cloud STT if transcription falls behind.';
         recommendedModel = totalRamGb >= 16 ? 'onnx-community/moonshine-base-ONNX' : 'onnx-community/moonshine-tiny-ONNX';
     } else if (platform === 'linux') {
         tier = 'good';

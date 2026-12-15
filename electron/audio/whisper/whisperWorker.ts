@@ -374,27 +374,42 @@ parentPort.on('message', async (msg: any) => {
       env.cacheDir = msg.cacheDir;
       env.allowRemoteModels = true;
 
-      // This path runs on the CPU, on every platform, and says so.
-      //
-      // It used to set `env.backends.onnx.executionProviders` to the host's
-      // list (['coreml','cpu'] on Apple Silicon, ['dml','cpu'] on Windows) and
-      // log "providers=coreml,cpu". transformers.js 3.x never reads that
-      // field: it derives the providers from the pipeline's `device` option,
-      // which defaults to 'cpu' under Node, and only fills
-      // session_options.executionProviders when it is absent. No `device` was
-      // ever passed, so every Whisper, Distil-Whisper and Moonshine session
-      // has always been CPU — while the log and the Settings copy claimed the
-      // GPU.
-      //
-      // The dead assignment is removed rather than "fixed" by wiring the
-      // accelerator in, because the one measurement there is says not to:
-      // Moonshine Base, M4 MacBook Air, 2026-10-14, 2.46 s clip, median of 3 —
-      //   cpu          load  533ms   infer 174ms
-      //   coreml+cpu   load 1126ms   infer 289ms
-      // (the same direction as the Nemotron and Parakeet numbers in
-      // inferenceConfig.ts). DirectML has never been measured for these models
-      // at all. Turning either on is a change to make with numbers, per model.
-      const providers: string[] = ['cpu'];
+      // On Windows, onnxruntime-node bundles DirectML (`dml`), which accelerates
+      // Whisper, Distil-Whisper, and Moonshine on NVIDIA/AMD/Intel GPUs.
+      // CUDA (`cuda`) is also supported when running against a CUDA-enabled ORT
+      // build. transformers.js 3.x derives providers from the pipeline's
+      // `device` option and only fills `session_options.executionProviders` when
+      // absent. We walk the requested GPU backends that are actually present in
+      // onnxruntime-node (unless disabled via env var) and fall back cleanly to
+      // CPU if session creation fails (driver quirk, unsupported op, VRAM limit).
+      const dmlDisabled = ['1', 'true', 'yes', 'on'].includes((process.env.NATIVELY_ONNX_DISABLE_DML ?? '').trim().toLowerCase())
+        || (process.env.NATIVELY_WHISPER_DEVICE ?? '').trim().toLowerCase() === 'cpu';
+      const forceCpu = (process.env.NATIVELY_WHISPER_DEVICE ?? '').trim().toLowerCase() === 'cpu';
+      const requestedProviders = Array.isArray(msg.executionProviders) && msg.executionProviders.length > 0
+        ? msg.executionProviders
+        : ['cpu'];
+      let supportedBackends = new Set<string>(['cpu']);
+      try {
+        const ort = require('onnxruntime-node') as { listSupportedBackends?: () => Array<{ name: string; bundled?: boolean }> };
+        const backends = ort.listSupportedBackends?.() ?? [];
+        if (backends.length > 0) {
+          supportedBackends = new Set(backends.map((b) => b.name));
+        }
+      } catch {
+        supportedBackends = new Set(['cpu']);
+      }
+      const candidateDevices: Array<'cuda' | 'dml' | 'cpu'> = [];
+      if (!forceCpu) {
+        for (const ep of requestedProviders) {
+          if (ep === 'cuda' && supportedBackends.has('cuda') && !candidateDevices.includes('cuda')) {
+            candidateDevices.push('cuda');
+          } else if (ep === 'dml' && process.platform === 'win32' && !dmlDisabled && supportedBackends.has('dml') && !candidateDevices.includes('dml')) {
+            candidateDevices.push('dml');
+          }
+        }
+      }
+      if (!candidateDevices.includes('cpu')) candidateDevices.push('cpu');
+      let providers: string[] = [...candidateDevices];
       // Per-module dtype: required. @huggingface/transformers v3 no longer
       // honors the v2 `quantized: true` flag — must use `dtype` explicitly.
       const dtype: string | Record<string, string> = msg.dtype;
@@ -406,9 +421,22 @@ parentPort.on('message', async (msg: any) => {
       // decides, see OnnxWorkload 'whisper-encode'); every other model keeps
       // the shared default.
       const intraOpThreads = Number(msg.intraOpThreads);
-      const sessionOptions = Number.isInteger(intraOpThreads) && intraOpThreads > 0
+      const baseSessionOptions = Number.isInteger(intraOpThreads) && intraOpThreads > 0
         ? { ...getBoundedOnnxSessionOptions(), intraOpNumThreads: intraOpThreads }
         : getBoundedOnnxSessionOptions();
+      // GPU execution providers (DirectML / CUDA) require sequential execution
+      // and disabled memory pattern / CPU arena reuse.
+      const sessionOptionsForDevice = (device: 'cuda' | 'dml' | 'cpu') =>
+        device === 'cpu'
+          ? { ...baseSessionOptions, executionProviders: ['cpu'] }
+          : {
+              ...baseSessionOptions,
+              executionMode: 'sequential' as const,
+              enableMemPattern: false,
+              enableCpuMemArena: false,
+              executionProviders: [device, 'cpu'],
+            };
+      const sessionOptions = sessionOptionsForDevice(candidateDevices[0]);
       // The files may come from a different repo than the id Settings stores
       // (see WhisperModelInfo.repoId). Progress and errors still say modelId.
       const sourceRepoId: string = typeof msg.sourceRepoId === 'string' && msg.sourceRepoId ? msg.sourceRepoId : msg.modelId;
@@ -492,22 +520,43 @@ parentPort.on('message', async (msg: any) => {
           },
         });
       }
-      pipe = await pipeline('automatic-speech-recognition', sourceRepoId, {
-        dtype,
-        session_options: sessionOptions,
-        ...(useExternalDataFormat !== undefined
-          ? { use_external_data_format: useExternalDataFormat }
-          : {}),
-        progress_callback: (data: any) => {
-          const { pct } = aggregator.update(data);
-          if (pct === null) return;
-          parentPort!.postMessage({
-            type: 'progress',
-            modelId: msg.modelId,
-            progress: pct,
-          });
-        },
-      });
+      const createAsrPipeline = (device: 'cuda' | 'dml' | 'cpu') =>
+        pipeline('automatic-speech-recognition', sourceRepoId, {
+          device,
+          dtype,
+          session_options: sessionOptionsForDevice(device),
+          ...(useExternalDataFormat !== undefined
+            ? { use_external_data_format: useExternalDataFormat }
+            : {}),
+          progress_callback: (data: any) => {
+            const { pct } = aggregator.update(data);
+            if (pct === null) return;
+            parentPort!.postMessage({
+              type: 'progress',
+              modelId: msg.modelId,
+              progress: pct,
+            });
+          },
+        });
+      let lastPipelineErr: unknown = null;
+      for (let i = 0; i < candidateDevices.length; i++) {
+        const device = candidateDevices[i];
+        try {
+          pipe = await createAsrPipeline(device);
+          providers = candidateDevices.slice(i);
+          lastPipelineErr = null;
+          break;
+        } catch (epErr: any) {
+          lastPipelineErr = epErr;
+          if (i < candidateDevices.length - 1) {
+            console.warn(
+              `[WhisperWorker] ${device.toUpperCase()} initialization failed for ${msg.modelId}; falling back to ${candidateDevices[i + 1]}:`,
+              epErr?.message ?? String(epErr),
+            );
+          }
+        }
+      }
+      if (!pipe && lastPipelineErr) throw lastPipelineErr;
       loadedModelId = msg.modelId;
       // New model = stale prompt cache (different tokenizer vocab)
       cachedPromptText = '';

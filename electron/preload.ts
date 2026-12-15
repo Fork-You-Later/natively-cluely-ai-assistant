@@ -2219,6 +2219,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   localWhisperPreload: (modelId?: string) => ipcRenderer.invoke('local-whisper-preload', modelId),
   localWhisperGetHardware: () => ipcRenderer.invoke('local-whisper-get-hardware'),
+  localWhisperGetAcceleration: () => ipcRenderer.invoke('local-whisper-get-acceleration'),
+  localWhisperSetAcceleration: (cfg: { mode?: 'auto' | 'dml' | 'cuda' | 'cpu'; gpuTransducers?: boolean }) =>
+    ipcRenderer.invoke('local-whisper-set-acceleration', cfg),
 
   // STT Config Events (Adapted from public PR #173 — verify premium interaction)
   onSttConfigChanged: (callback: (data: { configured: boolean; provider: string }) => void) => {

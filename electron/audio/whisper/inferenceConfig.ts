@@ -240,7 +240,61 @@ export function isWhisperEncoderModel(
  * `platformProviders` is accepted (not just ignored) so a platform that never
  * offered an accelerator still gets its own list rather than a hardcoded one.
  */
+export type LocalWhisperAccelerationMode = 'auto' | 'dml' | 'cuda' | 'cpu';
+
+const VALID_ACCELERATION_MODES: ReadonlySet<string> = new Set(['auto', 'dml', 'cuda', 'cpu']);
+
+/**
+ * Query onnxruntime-node for the backends actually available in this build
+ * (e.g. ['cpu', 'dml', 'webgpu'] on standard Windows builds; includes 'cuda'
+ * only when a CUDA-enabled ORT build + CUDA EP binaries are present).
+ * Never throws; defaults to ['cpu'].
+ */
+export function getSupportedOnnxBackends(): string[] {
+    try {
+        const ort = require('onnxruntime-node') as {
+            listSupportedBackends?: () => Array<{ name?: string }>;
+        };
+        const list = ort.listSupportedBackends?.() ?? [];
+        const names = list.map((b) => b?.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
+        return names.length > 0 ? names : ['cpu'];
+    } catch {
+        return ['cpu'];
+    }
+}
+
+export function readLocalWhisperAccelerationSettings(): {
+    mode: LocalWhisperAccelerationMode;
+    gpuTransducers: boolean;
+} {
+    try {
+        const { SettingsManager } = require('../../services/SettingsManager');
+        const sm = SettingsManager.getInstance();
+        const rawMode = sm.get('localWhisperAcceleration');
+        const mode: LocalWhisperAccelerationMode = typeof rawMode === 'string' && VALID_ACCELERATION_MODES.has(rawMode)
+            ? (rawMode as LocalWhisperAccelerationMode)
+            : 'auto';
+        const gpuTransducers = sm.get('localWhisperDmlTransducers') === true;
+        return { mode, gpuTransducers };
+    } catch {
+        return { mode: 'auto', gpuTransducers: false };
+    }
+}
+
+function isEnvTrue(name: string): boolean {
+    const raw = process.env[name]?.trim().toLowerCase();
+    return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+}
+
 export function resolveNemotronExecutionProviders(platformProviders: string[]): string[] {
+    // Allow Windows/GPU users to opt in to GPU acceleration (via env var or
+    // Settings toggle) while keeping the measured CPU path as the safe default.
+    const { gpuTransducers } = readLocalWhisperAccelerationSettings();
+    const optIn = isEnvTrue('NATIVELY_ONNX_ENABLE_DML_TRANSDUCERS') || gpuTransducers;
+    if (optIn) {
+        const hasGpu = platformProviders.some((p) => p === 'dml' || p === 'cuda');
+        if (hasGpu) return [...platformProviders];
+    }
     const cpuOnly = platformProviders.filter(p => p === 'cpu');
     return cpuOnly.length > 0 ? cpuOnly : ['cpu'];
 }
@@ -305,9 +359,28 @@ export function resolveInferenceConfig(): InferenceConfig {
     }
 
     if (platform === 'win32') {
-        // Windows — DirectML over NVIDIA / AMD / Intel GPUs. Per-module dtype
-        // gives best accuracy/speed tradeoff for the larger Whisper/Distil
-        // checkpoints; DirectML handles mixed precision via session options.
+        // Windows — GPU via DirectML (bundled in onnxruntime-node for NVIDIA /
+        // AMD / Intel GPUs) or CUDA (when CUDA EP binaries are present), with
+        // automatic CPU fallback in whisperWorker.ts.
+        const { mode } = readLocalWhisperAccelerationSettings();
+        const deviceEnv = (process.env.NATIVELY_WHISPER_DEVICE ?? '').trim().toLowerCase();
+        if (isEnvTrue('NATIVELY_ONNX_DISABLE_DML') || deviceEnv === 'cpu' || mode === 'cpu') {
+            return { executionProviders: ['cpu'], dtype: WHISPER_SAFE_DTYPE };
+        }
+        if (mode === 'cuda') {
+            return { executionProviders: ['cuda', 'cpu'], dtype: WHISPER_SAFE_DTYPE };
+        }
+        if (mode === 'dml') {
+            return { executionProviders: ['dml', 'cpu'], dtype: WHISPER_SAFE_DTYPE };
+        }
+        // 'auto': prefer CUDA if this ORT build includes it, else DirectML, then CPU.
+        const supported = getSupportedOnnxBackends();
+        if (supported.includes('cuda')) {
+            return {
+                executionProviders: supported.includes('dml') ? ['cuda', 'dml', 'cpu'] : ['cuda', 'cpu'],
+                dtype: WHISPER_SAFE_DTYPE,
+            };
+        }
         return { executionProviders: ['dml', 'cpu'], dtype: WHISPER_SAFE_DTYPE };
     }
 
