@@ -144,15 +144,19 @@ function defaultPerfCoreIntraOpThreads(): number {
  */
 export function getBoundedOnnxSessionOptions(workload: OnnxWorkload = 'default'): OnnxThreadBounds {
     const intraDefault = workload === 'default' ? 1 : defaultPerfCoreIntraOpThreads();
+    // macOS BFCArena::Extend crash forensics (above) motivated disabling the
+    // CPU memory arena by default on Darwin. On Windows CPU sessions the arena
+    // avoids repeated VirtualAlloc/HeapAlloc churn across Whisper/Moonshine
+    // calls; DirectML sessions override this back to false explicitly.
+    const defaultCpuMemArena = process.platform === 'win32';
     return {
         intraOpNumThreads: readIntEnv('NATIVELY_ONNX_INTRA_OP_THREADS', intraDefault),
         interOpNumThreads: readIntEnv('NATIVELY_ONNX_INTER_OP_THREADS', 1),
         executionMode: 'sequential',
-        // Disable ORT's persistent BFCArena/memory-pattern reuse by default.
-        // The crash forensics above point at BFCArena::Extend; standard system
-        // allocations are safer inside Electron. Env vars keep this reversible
-        // for perf experiments without shipping a new build.
-        enableCpuMemArena: readBoolEnv('NATIVELY_ONNX_ENABLE_CPU_MEM_ARENA', false),
+        // Disable ORT's persistent BFCArena/memory-pattern reuse on macOS/Linux
+        // by default. Env vars keep both reversible for perf experiments
+        // without shipping a new build.
+        enableCpuMemArena: readBoolEnv('NATIVELY_ONNX_ENABLE_CPU_MEM_ARENA', defaultCpuMemArena),
         enableMemPattern: readBoolEnv('NATIVELY_ONNX_ENABLE_MEM_PATTERN', false),
     };
 }

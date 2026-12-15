@@ -578,6 +578,23 @@ class ModelPreloader {
         retireOnnxWorker(w);
     }
 
+    /**
+     * Drop any cached warm worker (or mark an in-flight preload unwanted) so
+     * the next session picks up updated inference/acceleration settings.
+     * Never terminates a worker mid-load.
+     */
+    invalidateWarmWorker(): void {
+        if (this.warmWorker) {
+            const w = this.warmWorker;
+            this.warmWorker = null;
+            this.warmModelId = null;
+            this.disposeIdleWorker(w);
+        }
+        if (this.loadingWorker) {
+            this.unwantedLoadingWorker = this.loadingWorker;
+        }
+    }
+
     takeWarmWorker(modelId: string): Worker | null {
         if (this.warmModelId === modelId && this.warmWorker) {
             const w = this.warmWorker;

@@ -16552,6 +16552,72 @@ export function initializeIpcHandlers(appState: AppState): void {
     return detectHardware();
   });
 
+  safeHandle('local-whisper-get-acceleration', () => {
+    const {
+      getSupportedOnnxBackends,
+      readLocalWhisperAccelerationSettings,
+      resolveInferenceConfig,
+    } = require('./audio/whisper/inferenceConfig');
+    const supportedBackends: string[] = getSupportedOnnxBackends();
+    const { mode, gpuTransducers } = readLocalWhisperAccelerationSettings();
+    const { executionProviders } = resolveInferenceConfig();
+    return {
+      platform: process.platform,
+      mode,
+      gpuTransducers,
+      supportedBackends,
+      dmlAvailable: supportedBackends.includes('dml'),
+      cudaAvailable: supportedBackends.includes('cuda'),
+      effectiveProviders: executionProviders,
+    };
+  });
+
+  safeHandle(
+    'local-whisper-set-acceleration',
+    async (_, cfg: { mode?: string; gpuTransducers?: boolean }) => {
+      try {
+        const VALID_MODES = new Set(['auto', 'dml', 'cuda', 'cpu']);
+        const sm = SettingsManager.getInstance();
+        const prevMode = sm.get('localWhisperAcceleration') ?? 'auto';
+        const prevGpuTransducers = sm.get('localWhisperDmlTransducers') === true;
+
+        if (cfg?.mode !== undefined) {
+          if (typeof cfg.mode !== 'string' || !VALID_MODES.has(cfg.mode)) {
+            return { success: false, error: `Invalid acceleration mode: ${cfg.mode}` };
+          }
+          if (!sm.set('localWhisperAcceleration', cfg.mode as 'auto' | 'dml' | 'cuda' | 'cpu')) {
+            return { success: false, error: 'settings_store_degraded' };
+          }
+        }
+        if (cfg?.gpuTransducers !== undefined) {
+          if (typeof cfg.gpuTransducers !== 'boolean') {
+            return { success: false, error: 'Invalid gpuTransducers flag' };
+          }
+          if (!sm.set('localWhisperDmlTransducers', cfg.gpuTransducers)) {
+            return { success: false, error: 'settings_store_degraded' };
+          }
+        }
+
+        const nextMode = sm.get('localWhisperAcceleration') ?? 'auto';
+        const nextGpuTransducers = sm.get('localWhisperDmlTransducers') === true;
+        if (nextMode !== prevMode || nextGpuTransducers !== prevGpuTransducers) {
+          try {
+            const { modelPreloader } = require('./audio/whisper/modelPreloader');
+            modelPreloader.invalidateWarmWorker();
+          } catch { /* advisory */ }
+          const { CredentialsManager } = require('./services/CredentialsManager');
+          if (CredentialsManager.getInstance().getSttProvider() === 'local-whisper') {
+            try { await appState.reconfigureSttProvider(); }
+            catch (e: any) { console.warn('[IPC] Local STT rebuild after acceleration change failed:', e?.message); }
+          }
+        }
+        return { success: true };
+      } catch (e: any) {
+        return { success: false, error: e?.message ?? String(e) };
+      }
+    },
+  );
+
   safeHandle(
     'test-llm-connection',
     async (_, provider: 'gemini' | 'groq' | 'openai' | 'claude' | 'deepseek' | 'nvidia_nim' | 'openrouter' | 'fluxion' | 'agentrouter' | 'opencode', apiKey?: string) => {

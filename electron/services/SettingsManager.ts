@@ -206,6 +206,10 @@ export interface AppSettings {
     // coding-only / high-confidence-only gate, never the sensitive floor.
     browserExperimentalFullPageCapture?: boolean; // default false (experimental)
     localWhisperModel?: string;
+    /** Local STT execution backend preference on Windows ('auto' | 'dml' | 'cuda' | 'cpu'). */
+    localWhisperAcceleration?: 'auto' | 'dml' | 'cuda' | 'cpu';
+    /** Opt-in to GPU acceleration (DirectML/CUDA) for Parakeet TDT & Nemotron transducers. */
+    localWhisperDmlTransducers?: boolean;
     /** The user's dictionary: names and words the transcript should spell
      *  right (audio/userDictionary.ts). At most 100, cleaned on save. */
     userDictionary?: string[];
