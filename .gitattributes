@@ -26,3 +26,4 @@
 *.ttf binary
 *.eot binary
 *.node binary
+.graphicle/graph.json merge=graphicle

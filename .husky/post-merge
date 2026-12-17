@@ -1,0 +1,31 @@
+#!/bin/sh
+# graphicle-merge-hook-start
+# Rebuild the knowledge graph using the graphicle-graph executable.
+(
+[ -d "${GRAPHICLE_OUT:-.graphicle}" ] || exit 0
+[ "${GRAPHICLE_SKIP_HOOK:-0}" = "1" ] && exit 0
+_GCL_GITDIR=$(git rev-parse --git-dir 2>/dev/null) || exit 0
+[ -d "$_GCL_GITDIR/rebase-merge" ] && exit 0
+[ -d "$_GCL_GITDIR/rebase-apply" ] && exit 0
+[ -f "$_GCL_GITDIR/CHERRY_PICK_HEAD" ] && exit 0
+_GCL_GITDIR=$(CDPATH= cd "$_GCL_GITDIR" 2>/dev/null && pwd)
+_GCL_COMMONDIR=$(CDPATH= cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd)
+[ -n "$_GCL_COMMONDIR" ] && [ "$_GCL_GITDIR" != "$_GCL_COMMONDIR" ] && exit 0
+if [ -z "${GIT_WORK_TREE:-}" ] && [ "${_GCL_COMMONDIR##*/}" = ".git" ]; then
+    _GCL_TOP=${_GCL_COMMONDIR%/*}
+else
+    _GCL_TOP=$(git rev-parse --show-toplevel 2>/dev/null)
+fi
+[ -n "$_GCL_TOP" ] && cd "$_GCL_TOP" || exit 0
+[ -n "$_GCL_GITDIR" ] && GIT_DIR=$_GCL_GITDIR
+_GCL_BIN='C:\Users\Shubh\AppData\Local\Programs\Graphicle\bin\graphicle-graph.exe'
+if [ ! -x "$_GCL_BIN" ]; then
+    _GCL_BIN=$(command -v graphicle-graph 2>/dev/null)
+fi
+if [ -z "$_GCL_BIN" ]; then
+    echo "[graphicle hook] Executable not found; re-run graphicle-graph hook install." >&2
+    exit 0
+fi
+"$_GCL_BIN" hook launch post-merge
+)
+# graphicle-merge-hook-end

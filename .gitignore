@@ -240,9 +240,23 @@ opencode.json
 .superpowers/
 .superbrains/
 docs/superpowers/
+# Archify diagram artifacts (candidates, HTML, finalize receipts) — generated, not committed
+.archify/
+
+# Graphicle generated state (GRAPH_REPORT.md, graph.json, graph.html stay committed)
+.graphicle/cache/
+.graphicle/converted/
+.graphicle/manifest.json
+.graphicle/.pending.lock
+.graphicle/*.lock
+.graphicle/.pending_changes
+.graphicle/.graphicle_labels.json
+.graphicle/.graphicle_labels.json.sig
+.graphicle/.graphicle_labels.pending.json
+.graphicle/.graphicle_root
+.graphicle/.graphicle_update_base.json
 
 # Agent documentation patterns
-**/AGENTS.md
 **/CLAUDE.md
 **/.claude/
 
@@ -275,7 +289,6 @@ scratch_clean2.js
 scratch_extract.js
 scratch_svg.html
 .agent
-.agents
 .claude
 .codex
 diff_settings.txt
