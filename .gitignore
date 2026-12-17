@@ -243,18 +243,9 @@ docs/superpowers/
 # Archify diagram artifacts (candidates, HTML, finalize receipts) — generated, not committed
 .archify/
 
-# Graphicle generated state (GRAPH_REPORT.md, graph.json, graph.html stay committed)
-.graphicle/cache/
-.graphicle/converted/
-.graphicle/manifest.json
-.graphicle/.pending.lock
-.graphicle/*.lock
-.graphicle/.pending_changes
-.graphicle/.graphicle_labels.json
-.graphicle/.graphicle_labels.json.sig
-.graphicle/.graphicle_labels.pending.json
-.graphicle/.graphicle_root
-.graphicle/.graphicle_update_base.json
+# Graphicle generated state — regenerated locally by sync/hooks; the shared
+# architecture report copy lives in docs/architecture-report.md
+.graphicle/
 
 # Agent documentation patterns
 **/CLAUDE.md
